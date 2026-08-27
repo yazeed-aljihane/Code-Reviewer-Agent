@@ -14,7 +14,7 @@ if (!response) {
     console.error("No response received from the agent.");
     process.exit(1);
 }
-console.log(response);
+console.log(JSON.stringify(response, null, 2));
 
 }catch (error) {
     console.error("An error occurred while running the agent:", error);
