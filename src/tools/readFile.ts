@@ -9,13 +9,35 @@ export const readFile = tool({
 
 The repository root is the current working directory. Provide a relative file path such as "src/index.ts".
 Do not use absolute paths or paths that leave the repository, such as "..".
-Files in dependencies, build output, version-control data, and hidden files are excluded.`,
-  inputSchema: z.object({
-    filePath: z
-      .string()
-      .describe("A relative file path inside the repository."),
-  }),
-  execute: async ({ filePath }) => {
+Files in dependencies, build output, version-control data, and hidden files are excluded.
+You can optionally request an inclusive line range with lineStart and lineEnd.`,
+  inputSchema: z
+    .object({
+      filePath: z
+        .string()
+        .describe("A relative file path inside the repository."),
+      lineStart: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("The first line to read, starting from 1."),
+      lineEnd: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("The last line to read, inclusive."),
+    })
+    .refine(
+      ({ lineStart, lineEnd }) =>
+        lineEnd === undefined ||
+        (lineStart !== undefined && lineEnd >= lineStart),
+      {
+        message: "lineEnd must be greater than or equal to lineStart.",
+      },
+    ),
+  execute: async ({ filePath, lineStart, lineEnd }) => {
     try {
       const repoRoot = fs.realpathSync(process.cwd());
 
@@ -70,7 +92,21 @@ Files in dependencies, build output, version-control data, and hidden files are 
       const buffer = Buffer.alloc(1024 * 100); // Read up to 100 kB of data
       const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
       fs.closeSync(fd);
-      return buffer.slice(0, bytesRead).toString("utf-8");
+      const content = buffer.slice(0, bytesRead).toString("utf-8");
+
+      if (lineStart === undefined || lineEnd === undefined) {
+        return content;
+      }
+
+      const lines = content.split("\n");
+      if (lineStart > lines.length) {
+        return `Line ${lineStart} does not exist in the readable portion of "${filePath}".`;
+      }
+
+      return lines
+        .slice(lineStart - 1, lineEnd)
+        .map((line, index) => `${lineStart + index}: ${line}`)
+        .join("\n");
     } catch (error) {
       return `Error reading file "${filePath}": ${error}`;
     }

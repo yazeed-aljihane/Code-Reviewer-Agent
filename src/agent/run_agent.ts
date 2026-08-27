@@ -52,6 +52,40 @@ const finalResponseSchema = z.object({
     ),
 });
 
+async function generateFinalReview(
+  messages: ModelMessage[],
+): Promise<z.infer<typeof finalResponseSchema>> {
+  const response = await generateText({
+    model: groq(MODEL_NAME),
+    system: SYSTEM_PROMPT,
+    temperature: 0,
+    messages,
+    experimental_output: Output.object({
+      schema: finalResponseSchema,
+    }),
+  });
+
+  return response.experimental_output;
+}
+
+function generateToolStep(messages: ModelMessage[]) {
+  return generateText({
+    model: groq(MODEL_NAME),
+    system: SYSTEM_PROMPT,
+    temperature: 0,
+    messages,
+    tools,
+  });
+}
+
+function isInvalidToolCallError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message.includes("Failed to parse tool call arguments as JSON") ||
+      error.message.includes("Parsing failed. The model generated output"))
+  );
+}
+
 export async function runAgent(input: string, conversation_history: ModelMessage[] = []) {
 
 const messages: ModelMessage[] = [
@@ -60,24 +94,39 @@ const messages: ModelMessage[] = [
 ]
     let i = 0;
     const MAX_ITERATIONS = 10; // Set a maximum number of iterations to prevent infinite loops
+      const toolsHistory = new Set<string>();
     while (i < MAX_ITERATIONS) {
-    const response = await generateText({
-        model: groq(MODEL_NAME),
-        system: SYSTEM_PROMPT,
-        messages: messages,
-        tools
-    })
+    let response: Awaited<ReturnType<typeof generateToolStep>>;
+    try {
+      response = await generateToolStep(messages);
+    } catch (error) {
+      if (!isInvalidToolCallError(error)) {
+        throw error;
+      }
+
+      console.warn("Invalid tool call generated. Retrying the model step once.");
+
+      try {
+        response = await generateToolStep(messages);
+      } catch (retryError) {
+        if (!isInvalidToolCallError(retryError)) {
+          throw retryError;
+        }
+
+        return finalResponseSchema.parse({
+          status: "insufficient_context",
+          summary: "The model could not generate a valid tool call after one retry.",
+          reviewedFiles: [],
+          findings: [],
+          limitations: [
+            "The review stopped because the model returned malformed tool-call arguments.",
+          ],
+        });
+      }
+    }
 
     if (response.toolCalls.length === 0 ) {
-        const finalResponse = await generateText({
-          model: groq(MODEL_NAME),
-          system: SYSTEM_PROMPT,
-          messages,
-          experimental_output: Output.object({
-            schema: finalResponseSchema,
-          }),
-        });
-        return finalResponse.experimental_output;
+        return generateFinalReview(messages);
     }
 
 
@@ -89,6 +138,23 @@ const messages: ModelMessage[] = [
             const toolId = toolCall.toolCallId
             const toolName = toolCall.toolName
             const toolInput = toolCall.input
+            if (toolsHistory.has(toolName + JSON.stringify(toolInput))) {
+              messages.push({
+                role: "assistant",
+                content: [
+                  {
+                    type: "tool-call",
+                    toolCallId: toolId,
+                    toolName,
+                    input: toolInput,
+                  },
+                ],
+              });
+              console.log(`[step ${i + 1}] ${toolName}`, toolInput);
+              messages.push({role: "tool", content: [{type: "tool-result", toolCallId: toolId, toolName,  output: {type: "text", value: `Tool "${toolName}" with the same input has already been called. Skipping execution to avoid redundancy.`}}]})
+              return generateFinalReview(messages);
+            }else {
+                toolsHistory.add(toolName + JSON.stringify(toolInput));
             messages.push({
               role: "assistant",
               content: [
@@ -100,13 +166,14 @@ const messages: ModelMessage[] = [
                 },
               ],
             });
+            console.log(`[step ${i + 1}] ${toolName}`, toolInput);
             const toolOutput = await executeTool(toolName, toolInput)
             messages.push({role: "tool", content: [{type: "tool-result", toolCallId: toolId, toolName,  output: {type: "text", value: toolOutput}}]})
-
         }
+      }
     }
     i++;
-}
+  }
     return finalResponseSchema.parse({
       status: "max_steps_reached",
       summary: "The agent reached its maximum number of iterations before completing the review.",
