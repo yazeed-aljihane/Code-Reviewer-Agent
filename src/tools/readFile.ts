@@ -10,7 +10,9 @@ export const readFile = tool({
 The repository root is the current working directory. Provide a relative file path such as "src/index.ts".
 Do not use absolute paths or paths that leave the repository, such as "..".
 Files in dependencies, build output, version-control data, and hidden files are excluded.
-You can optionally request an inclusive line range with lineStart and lineEnd.`,
+You can optionally request an inclusive line range with lineStart and lineEnd.
+Accepted inputs are filePath and optional lineStart and lineEnd. Do not provide any other fields.
+`,
   inputSchema: z
     .object({
       filePath: z

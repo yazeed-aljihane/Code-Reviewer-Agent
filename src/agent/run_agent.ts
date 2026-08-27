@@ -7,12 +7,25 @@ import { tools } from "../tools/index"
 import { executeTool } from "../tools/execaute-tool"
 config();
 
-const MODEL_NAME = "openai/gpt-oss-20b"
+const MODEL_NAME = "openai/gpt-oss-120b";
+const MAX_FINAL_EVIDENCE_CHARS = 20_000;
+
+type ToolEvidence = {
+  toolName: string;
+  toolInput: unknown;
+  toolOutput: string;
+};
+
 const finalResponseSchema = z.object({
   status: z
-    .enum(["completed", "insufficient_context", "max_steps_reached"])
+    .enum([
+      "completed",
+      "insufficient_context",
+      "max_steps_reached",
+      "model_error",
+    ])
     .describe(
-      "The status of the agent's response, either 'completed' or 'insufficient_context', 'max_steps_reached'.",
+      "The status of the agent's response: 'completed', 'insufficient_context', 'max_steps_reached', or 'model_error'.",
     ),
   summary: z
     .string()
@@ -53,19 +66,44 @@ const finalResponseSchema = z.object({
 });
 
 async function generateFinalReview(
-  messages: ModelMessage[],
+  input: string,
+  evidence: ToolEvidence[],
+  reviewedFiles: string[],
 ): Promise<z.infer<typeof finalResponseSchema>> {
+  const evidenceText = evidence
+    .map(
+      ({ toolName, toolInput, toolOutput }) =>
+        `Tool: ${toolName}\nInput: ${JSON.stringify(toolInput)}\nOutput:\n${toolOutput}`,
+    )
+    .join("\n\n")
+    .slice(0, MAX_FINAL_EVIDENCE_CHARS);
+
   const response = await generateText({
     model: groq(MODEL_NAME),
-    system: SYSTEM_PROMPT,
+    system:
+       `${SYSTEM_PROMPT}
+
+You are now in the final review phase.
+Tools are not available.
+Do not call or request any tool.
+Use only the evidence already present in the conversation.
+Return the final structured review now.`,
     temperature: 0,
-    messages,
+    messages: [
+      {
+        role: "user",
+        content: `Original review request:\n${input}\n\nCollected repository evidence:\n${evidenceText || "No repository evidence was collected."}`,
+      },
+    ],
     experimental_output: Output.object({
       schema: finalResponseSchema,
     }),
   });
 
-  return response.experimental_output;
+  return finalResponseSchema.parse({
+    ...response.experimental_output,
+    reviewedFiles,
+  });
 }
 
 function generateToolStep(messages: ModelMessage[]) {
@@ -94,7 +132,9 @@ const messages: ModelMessage[] = [
 ]
     let i = 0;
     const MAX_ITERATIONS = 10; // Set a maximum number of iterations to prevent infinite loops
-      const toolsHistory = new Set<string>();
+    const toolsHistory = new Set<string>();
+    const reviewedFiles = new Set<string>();
+    const evidence: ToolEvidence[] = [];
     while (i < MAX_ITERATIONS) {
     let response: Awaited<ReturnType<typeof generateToolStep>>;
     try {
@@ -114,9 +154,9 @@ const messages: ModelMessage[] = [
         }
 
         return finalResponseSchema.parse({
-          status: "insufficient_context",
+          status: "model_error",
           summary: "The model could not generate a valid tool call after one retry.",
-          reviewedFiles: [],
+          reviewedFiles: [...reviewedFiles],
           findings: [],
           limitations: [
             "The review stopped because the model returned malformed tool-call arguments.",
@@ -126,7 +166,7 @@ const messages: ModelMessage[] = [
     }
 
     if (response.toolCalls.length === 0 ) {
-        return generateFinalReview(messages);
+        return generateFinalReview(input, evidence, [...reviewedFiles]);
     }
 
 
@@ -152,7 +192,7 @@ const messages: ModelMessage[] = [
               });
               console.log(`[step ${i + 1}] ${toolName}`, toolInput);
               messages.push({role: "tool", content: [{type: "tool-result", toolCallId: toolId, toolName,  output: {type: "text", value: `Tool "${toolName}" with the same input has already been called. Skipping execution to avoid redundancy.`}}]})
-              return generateFinalReview(messages);
+              return generateFinalReview(input, evidence, [...reviewedFiles]);
             }else {
                 toolsHistory.add(toolName + JSON.stringify(toolInput));
             messages.push({
@@ -168,6 +208,16 @@ const messages: ModelMessage[] = [
             });
             console.log(`[step ${i + 1}] ${toolName}`, toolInput);
             const toolOutput = await executeTool(toolName, toolInput)
+            evidence.push({ toolName, toolInput, toolOutput });
+            if (
+              toolName === "readFile" &&
+              typeof toolInput === "object" &&
+              toolInput !== null &&
+              "filePath" in toolInput &&
+              typeof toolInput.filePath === "string"
+            ) {
+              reviewedFiles.add(toolInput.filePath);
+            }
             messages.push({role: "tool", content: [{type: "tool-result", toolCallId: toolId, toolName,  output: {type: "text", value: toolOutput}}]})
         }
       }
@@ -177,7 +227,7 @@ const messages: ModelMessage[] = [
     return finalResponseSchema.parse({
       status: "max_steps_reached",
       summary: "The agent reached its maximum number of iterations before completing the review.",
-      reviewedFiles: [],
+      reviewedFiles: [...reviewedFiles],
       findings: [],
       limitations: [
         "The review stopped because the maximum iteration limit was reached.",
