@@ -1,0 +1,35 @@
+{
+  "name": "code-reviewer-agent",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "tsx src/cli/index.ts",
+    "dev": "tsx src/cli/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yazeed-aljihane/Code-Reviewer-Agent.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/yazeed-aljihane/Code-Reviewer-Agent/issues"
+  },
+  "homepage": "https://github.com/yazeed-aljihane/Code-Reviewer-Agent#readme",
+  "dependencies": {
+    "@ai-sdk/groq": "^2.0.51",
+    "ai": "^5.0.248",
+    "dotenv": "^17.4.2",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.3.0",
+    "tsx": "^4.23.12",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.11"
+  }
+}

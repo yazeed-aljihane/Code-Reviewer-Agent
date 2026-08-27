@@ -1,0 +1,44 @@
+import { generateText, type ModelMessage } from "ai";
+import { groq } from "@ai-sdk/groq"
+import { z } from "zod"
+import { SYSTEM_PROMPT } from "./prompt"
+import { config } from "dotenv";
+import { tools } from "../tools/index"
+import { executeTool } from "../tools/execaute-tool"
+config();
+
+const MODEL_NAME = "openai/gpt-oss-20b"
+
+export async function runAgent(input: string, conversation_history: ModelMessage[] = []) {
+
+const messages: ModelMessage[] = [
+    ...conversation_history,
+    {role: "user", content: input}
+]
+    while (true) {
+    const response = await generateText({
+        model: groq(MODEL_NAME),
+        system: SYSTEM_PROMPT,
+        messages: messages,
+        tools
+    })
+
+    if (response.toolCalls.length === 0 && response.text) {
+        return response.text
+    } 
+
+
+    
+
+    if(response.toolCalls.length > 0 ) {
+        const toolCall = response.toolCalls[0]
+        const toolId = toolCall.toolCallId
+        const toolName = toolCall.toolName
+        const toolInput = toolCall.input
+        const toolOutput = await executeTool(toolName, toolInput)
+        messages.push({role: "tool", content: [{type: "tool-result", toolCallId: toolId, toolName,  output: {type: "text", value: toolOutput}}]})
+    } else {
+    return response.text
+    }
+    }
+}
